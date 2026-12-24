@@ -15,7 +15,7 @@ dependencies = [
   "markdown==3.11.4",
   "pydantic==2.12.5",
   "sentry-sdk==3.1.0",
-  "typer==0.29.3",
+  "typer==0.29.4",
   "tqdm==4.70.2",
   "unidecode==1.4.0",
   "wasabi==1.1.3",
