@@ -27,9 +27,6 @@ def anki() -> Iterator[tuple[str, list[dict[str, Any]]]]:
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self._answer()
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            pass
-
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_port}", requests
