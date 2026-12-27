@@ -1,9 +1,11 @@
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from memium.destination.ankiconnect.anki_converter import AnkiPromptConverter
 from memium.destination.ankiconnect.anki_model import AnkiCardID, AnkiNoteID, AnkiQAModel
-from memium.destination.ankiconnect.syncer import Syncer
+from memium.destination.ankiconnect.syncer import Syncer, TooManyDeletionsError
 from memium.source.document import Document
 from memium.source.extractors.extractor_table import TableExtractor
 from memium.source.prompt import QAWithDoc
@@ -122,3 +124,27 @@ def test_duplicates_in_anki_keep_the_oldest_note_when_none_are_reviewed():
     note_store = _sync(prompts, [*newer_duplicates, *original])
 
     assert note_store.deleted == [note.destination_id for note in newer_duplicates]
+
+
+def test_too_many_deletions_change_nothing():
+    """An incomplete vault must not delete cards, since that also deletes their review history."""
+    prompts = _table_prompts(Path("original.md"))
+    converter = AnkiPromptConverter(root_deck="FakeBaseDeck")
+    destination = _in_anki(prompts, converter)
+    note_store = FakeNoteStore()
+
+    def syncer(max_deletions: int) -> Syncer:
+        return Syncer(
+            source_prompts=[],
+            destination_prompts=destination,
+            converter=converter,
+            note_store=note_store,
+            max_deletions=max_deletions,
+        )
+
+    with pytest.raises(TooManyDeletionsError):
+        syncer(max_deletions=len(destination) - 1).sync()
+    assert note_store.deleted == []
+
+    syncer(max_deletions=len(destination)).sync()
+    assert len(note_store.deleted) == len(destination)

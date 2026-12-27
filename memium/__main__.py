@@ -1,4 +1,5 @@
 import logging
+import os
 import sys
 import time
 from collections.abc import Sequence
@@ -12,7 +13,11 @@ import typer
 from iterpy import Iter
 
 from memium.destination.ankiconnect.anki_converter import AnkiPromptConverter
-from memium.destination.ankiconnect.ankiconnect_requester import ANKICONNECT_URL, AnkiRequester
+from memium.destination.ankiconnect.ankiconnect_requester import (
+    ANKICONNECT_URL,
+    AnkiConnectCommand,
+    AnkiRequester,
+)
 from memium.destination.ankiconnect.deck_path import resolve_deck_path_in_anki
 from memium.destination.ankiconnect.note_store import AnkiNoteStore
 from memium.destination.ankiconnect.syncer import Syncer
@@ -34,7 +39,16 @@ def _log_with_prefix(prefix: str, prompts: Sequence[QAWithDoc]) -> Sequence[QAWi
     return prompts
 
 
-def main(deck_name: str, input_dir: Path, vault_name: str | None = None):
+def main(
+    deck_name: str,
+    input_dir: Path,
+    vault_name: str | None = None,
+    state_dir: Path | None = None,
+    max_deletions: int | None = None,
+    sync_ankiweb: bool = False,
+):
+    state_dir = state_dir or input_dir / ".memium"
+
     # Get the inputs
     qa_extractor = QAPromptExtractor(question_prefix="Q.", answer_prefix="A.")
     source_prompts = DocumentPromptSource(
@@ -45,7 +59,7 @@ def main(deck_name: str, input_dir: Path, vault_name: str | None = None):
     # Apply transformations
     transformed_source_prompts = (
         Iter([source_prompts])
-        .map(Categoriser(cache_dir=input_dir / ".memium" / ".cache", max_concurrency=400))
+        .map(Categoriser(cache_dir=state_dir / ".cache", max_concurrency=400))
         .map(lambda x: _log_with_prefix("After categorisations: ", x))
         .map(
             TitleAsAnswerProcessor(
@@ -76,7 +90,11 @@ def main(deck_name: str, input_dir: Path, vault_name: str | None = None):
     )
 
     # Determine diff
-    anki_requester = AnkiRequester(ankiconnect_url=ANKICONNECT_URL, max_wait_seconds=300)
+    anki_requester = AnkiRequester(
+        ankiconnect_url=ANKICONNECT_URL,
+        max_wait_seconds=300,
+        api_key=os.getenv("ANKICONNECT_API_KEY"),
+    )
     root_deck = resolve_deck_path_in_anki(deck_name, anki_requester)
     log.info(f"Syncing to deck '{root_deck}'")
     note_store = AnkiNoteStore(anki_requester=anki_requester, root_deck=root_deck)
@@ -86,8 +104,13 @@ def main(deck_name: str, input_dir: Path, vault_name: str | None = None):
         destination_prompts=note_store.get_all_sans_decks(),
         converter=AnkiPromptConverter(root_deck=root_deck),
         note_store=note_store,
+        max_deletions=max_deletions,
     )
     syncer.sync()
+
+    if sync_ankiweb:
+        log.info("Syncing Anki with AnkiWeb")
+        anki_requester.invoke(AnkiConnectCommand.SYNC)
 
 
 @app.command()
@@ -118,19 +141,42 @@ def cli(
             help="Name of the Obsidian vault, as it appears on the host, so that the Obsidian button on each card opens that vault. Omit to let Obsidian use whichever vault is active."
         ),
     ] = None,
+    state_dir: Annotated[
+        Path | None,
+        typer.Option(
+            help="Where to keep logs and the cache of categories. Defaults to .memium in the input directory.",
+            file_okay=False,
+        ),
+    ] = None,
+    log_file: Annotated[
+        bool, typer.Option(help="Write a log file for each run, in addition to the output.")
+    ] = True,
+    max_deletions: Annotated[
+        int | None,
+        typer.Option(
+            help="Fail without changing anything if more notes than this would be deleted from Anki. Protects review history if the input directory is incomplete.",
+            min=0,
+        ),
+    ] = None,
+    sync_ankiweb: Annotated[
+        bool, typer.Option(help="Make Anki sync with AnkiWeb after updating the deck.")
+    ] = False,
     skip_sync: Annotated[
         bool, typer.Option(help="Skip all syncing, useful for smoketesting of the interface")
     ] = False,
 ):
     start_time = datetime.now()
-    config_dir = input_dir / ".memium"
-    config_dir.mkdir(exist_ok=True)
+    state_dir = state_dir or input_dir / ".memium"
+    state_dir.mkdir(parents=True, exist_ok=True)
 
     date = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    log_path = config_dir / f"{date}-memium.log"
+    log_path = state_dir / f"{date}-memium.log"
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    if log_file:
+        handlers.append(logging.FileHandler(log_path))
 
     logging.basicConfig(
-        handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(log_path)],
+        handlers=handlers,
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%Y/%m/%d %H:%M:%S",
@@ -145,15 +191,25 @@ def cli(
         log.info(f"Running memium version {pkg_version}")
     except PackageNotFoundError:
         log.info("Running memium from local source")
-    log.info(f"Logging to {log_path}")
+    if log_file:
+        log.info(f"Logging to {log_path}")
 
     # The watching logic requires having a "core" which can terminate.
     # Alternatively, we could do a recursive call, but that would result in
     # an infinitely growing stack.
-    main_fn = partial(main, deck_name=deck_name, input_dir=input_dir, vault_name=vault_name)
+    main_fn = partial(
+        main,
+        deck_name=deck_name,
+        input_dir=input_dir,
+        vault_name=vault_name,
+        state_dir=state_dir,
+        max_deletions=max_deletions,
+        sync_ankiweb=sync_ankiweb,
+    )
     main_fn()
 
-    log.info(f"Logged to {log_path}")
+    if log_file:
+        log.info(f"Logged to {log_path}")
 
     if watch_seconds:
         log.info(

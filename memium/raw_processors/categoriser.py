@@ -61,7 +61,7 @@ class CachedCategory(BaseModel):
 @functools.cache
 def _client() -> instructor.AsyncInstructor:
     return instructor.from_provider(
-        "openai/gpt-5-nano", api_key=os.getenv("OPENAI_API_KEY"), async_client=True
+        "openai/gpt-5.4-nano", api_key=os.getenv("OPENAI_API_KEY"), async_client=True
     )
 
 

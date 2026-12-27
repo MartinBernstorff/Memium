@@ -46,6 +46,10 @@ If you want to sync markdown notes to Anki, here's how to get started!
 > memium --input-dir [YOUR_INPUT_DIR] --vault-name [YOUR_VAULT_NAME]
 ```
 
+If AnkiConnect has an `apiKey`, set it as `ANKICONNECT_API_KEY`.
+
+To run it on a server, `--sync-ankiweb` sends the changes on to AnkiWeb, and `--max-deletions 100` stops the sync if the notes are incomplete, because deleting a card also deletes its review history.
+
 ### In Docker container
 2. Install [Orbstack](https://orbstack.dev/) or Docker Desktop. 
 3. Setup a container
