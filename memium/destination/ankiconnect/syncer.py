@@ -13,6 +13,10 @@ from memium.source.prompt import QAWithDoc, SchedulingUIDStr
 log = logging.getLogger(__name__)
 
 
+class TooManyDeletionsError(Exception):
+    pass
+
+
 class NoteStore(Protocol):
     """The part of the destination the syncer needs. AnkiNoteStore implements it."""
 
@@ -49,6 +53,8 @@ class Syncer:
     destination_prompts: Sequence[AnkiQAModel]
     converter: AnkiPromptConverter
     note_store: NoteStore
+    # Protects the review history if notes are missing from the source, e.g. since it is half-downloaded.
+    max_deletions: int | None = None
 
     def __post_init__(self) -> None:
         self.source_sched_id2source_prompt = {p.scheduling_str: p for p in self.source_prompts}
@@ -57,10 +63,21 @@ class Syncer:
         )
 
     def sync(self) -> None:
+        self._check_deletions()
         self._delete_duplicates()
         self._handle_on_both()
         self._handle_only_in_source()
         self._handle_only_in_destination()
+
+    def _only_in_destination(self) -> set[SchedulingUIDStr]:
+        return self.destination_id2source_prompt.keys() - self.source_sched_id2source_prompt.keys()
+
+    def _check_deletions(self) -> None:
+        deletions = len(self._only_in_destination())
+        if self.max_deletions is not None and deletions > self.max_deletions:
+            raise TooManyDeletionsError(
+                f"Would delete {deletions} notes from Anki, but at most {self.max_deletions} are allowed. Nothing was changed. If this is intended, sync once with a higher --max-deletions."
+            )
 
     def _delete_duplicates(self) -> None:
         note_ids = [it.destination_id for it in self.duplicates if it.destination_id is not None]
@@ -121,9 +138,7 @@ class Syncer:
         return created_notes
 
     def _handle_only_in_destination(self) -> set[SchedulingUIDStr]:
-        only_in_destination_ids = (
-            self.destination_id2source_prompt.keys() - self.source_sched_id2source_prompt.keys()
-        )
+        only_in_destination_ids = self._only_in_destination()
         notes = (
             Arr(only_in_destination_ids)
             .map(lambda id_: self.destination_id2source_prompt[id_])

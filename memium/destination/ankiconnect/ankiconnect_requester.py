@@ -1,7 +1,7 @@
 import json
 import logging
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from time import sleep
 from typing import Any
@@ -30,6 +30,9 @@ class AnkiConnectCommand(Enum):
     DECK_NAMES = "deckNames"
     DELETE_DECKS = "deleteDecks"
 
+    # Collection
+    SYNC = "sync"
+
 
 ANKICONNECT_URL = "http://host.docker.internal:8765" if in_docker() else "http://127.0.0.1:8765"
 
@@ -53,6 +56,8 @@ def anki_connect_is_live(ankiconnect_url: str = ANKICONNECT_URL) -> bool:
 class AnkiRequester:
     ankiconnect_url: str
     max_wait_seconds: int
+    # Only needed if AnkiConnect is configured with an apiKey.
+    api_key: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         seconds_waited = 0
@@ -66,7 +71,8 @@ class AnkiRequester:
             sleep(poll_seconds)
 
     def _request(self, action: Any, **params: Any) -> dict[str, Any]:
-        return {"action": action, "params": params, "version": 6}
+        request = {"action": action, "params": params, "version": 6}
+        return request if self.api_key is None else {**request, "key": self.api_key}
 
     def invoke(self, action: AnkiConnectCommand, **params: Any) -> Any:
         """Helper for invoking actions with anki-connect
