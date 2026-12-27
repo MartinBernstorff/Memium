@@ -103,7 +103,13 @@ class MarkdownDocumentSource(BaseDocumentSource):
             return FileNotRetrievedError(file_path, e)
 
     def get_documents(self) -> Sequence[Document]:
-        md_files = list(self.directory.rglob("*.md"))
+        # Obsidian moves deleted notes to `.trash` in the vault root. Compare relative paths,
+        # so an input directory that itself lies under a `.trash` folder still works.
+        md_files = [
+            path
+            for path in self.directory.rglob("*.md")
+            if path.relative_to(self.directory).parts[0] != ".trash"
+        ]
 
         notes: list[Document | FileNotRetrievedError] = []
 

@@ -45,6 +45,18 @@ class TestMarkdownIngester:
             "top (vault)",
         ]
 
+    def test_ignores_trashed_notes(self, tmp_path: Path):
+        # The vault itself lies under a `.trash` folder, which should not exclude it
+        vault = tmp_path / ".trash" / "vault"
+        (vault / ".trash" / "folder").mkdir(parents=True)
+        (vault / ".trash" / "trashed.md").write_text("# Trashed")
+        (vault / ".trash" / "folder" / "nested.md").write_text("# Trashed in a folder")
+        (vault / "kept.md").write_text("# Kept")
+
+        documents = MarkdownDocumentSource(directory=vault).get_documents()
+
+        assert [doc.title for doc in documents] == ["kept"]
+
     def test_should_log_error_if_file_not_retrieved(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ):
