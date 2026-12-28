@@ -1,8 +1,11 @@
 import asyncio
+import threading
 from pathlib import Path
 
+import pytest
 from pydantic import BaseModel
 
+from memium.raw_processors import categoriser
 from memium.raw_processors.categoriser import (
     CachedCategory,
     Categoriser,
@@ -72,3 +75,29 @@ def test_entries_from_before_only_the_category_was_cached_are_still_read(tmp_pat
 
     assert categorised[0].parent_doc.source_path == Path("moved.md")
     assert categorised[0].parent_doc.tags == ["anki/deck/Python"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_leaves_no_threads_which_keep_the_process_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+):
+    async def categorise(prompt: QAWithDoc) -> CachedCategory:
+        if fails and prompt.prompt.question == "7":
+            raise ValueError
+        return CachedCategory(value=CategoryValue.OTHER)
+
+    monkeypatch.setattr(categoriser, "_categorise", categorise)
+    prompts = [QAWithDoc.dummy(question=str(i)) for i in range(10)]
+    before = set(threading.enumerate())
+
+    if fails:
+        with pytest.raises(ExceptionGroup):
+            Categoriser(cache_dir=tmp_path)(prompts)
+    else:
+        # Both when computing the categories, and when all of them are cached
+        for _ in range(2):
+            assert len(Categoriser(cache_dir=tmp_path)(prompts)) == len(prompts)
+
+    for thread in set(threading.enumerate()) - before:
+        thread.join(timeout=2)
+        assert not thread.is_alive()

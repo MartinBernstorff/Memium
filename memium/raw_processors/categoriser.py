@@ -7,15 +7,15 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-import anyio
-import instructor
-from anyio import Semaphore
 from pydantic import BaseModel, model_validator
 
 from memium.source.prompt import QAWithDoc
 from memium.utils.disk_cache import DiskCache
+
+if TYPE_CHECKING:
+    import instructor
 
 log = logging.getLogger(__name__)
 
@@ -59,7 +59,10 @@ class CachedCategory(BaseModel):
 
 
 @functools.cache
-def _client() -> instructor.AsyncInstructor:
+def _client() -> "instructor.AsyncInstructor":
+    # Takes over a second to import, and is not needed when every category is cached
+    import instructor
+
     return instructor.from_provider(
         "openai/gpt-5.4-nano", api_key=os.getenv("OPENAI_API_KEY"), async_client=True
     )
@@ -129,17 +132,13 @@ class Categoriser:
             result_type=CachedCategory,
         )
 
-        semaphore = Semaphore(self.max_concurrency)
-        results: list[QAWithDoc | None] = [None] * len(prompts)
+        try:
+            categories = await cached.get_many(prompts, max_concurrency=self.max_concurrency)
+        finally:
+            # Open connections have threads which keep the process from exiting
+            await cached.close()
 
-        async def process_with_semaphore(index: int, prompt: QAWithDoc) -> None:
-            async with semaphore:
-                results[index] = _with_category(prompt, await cached(prompt))
-                if len(prompts) % 10 == 0:
-                    log.info(f"Categorised {index + 1}/{len(prompts)}")
-
-        async with anyio.create_task_group() as tg:
-            for i, prompt in enumerate(prompts):
-                tg.start_soon(process_with_semaphore, i, prompt)
-
-        return [r for r in results if r is not None]
+        return [
+            _with_category(prompt, category)
+            for prompt, category in zip(prompts, categories, strict=True)
+        ]
