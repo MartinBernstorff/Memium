@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import re
 from collections.abc import Sequence
@@ -102,14 +103,33 @@ class MarkdownDocumentSource(BaseDocumentSource):
             log.warning(f"Could not retrieve {file_path}: {e}")
             return FileNotRetrievedError(file_path, e)
 
-    def get_documents(self) -> Sequence[Document]:
+    def _note_paths(self) -> Sequence[Path]:
         # Obsidian moves deleted notes to `.trash` in the vault root. Compare relative paths,
         # so an input directory that itself lies under a `.trash` folder still works.
-        md_files = [
+        return [
             path
             for path in self.directory.rglob("*.md")
             if path.relative_to(self.directory).parts[0] != ".trash"
         ]
+
+    def fingerprint(self) -> str:
+        """Changes if a note is edited, added, deleted or renamed. Does not read the notes."""
+        return hashlib.sha256(
+            "\n".join(sorted(map(self._file_fingerprint, self._note_paths()))).encode()
+        ).hexdigest()
+
+    def _file_fingerprint(self, path: Path) -> str:
+        relative_path = str(path.relative_to(self.directory))
+        try:
+            stat = path.stat()
+        except OSError as e:
+            # E.g. a broken link, or a note deleted since it was listed
+            return repr((relative_path, type(e).__name__))
+        # File syncing can set the modification time, but not the change time (ctime)
+        return repr((relative_path, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+
+    def get_documents(self) -> Sequence[Document]:
+        md_files = self._note_paths()
 
         notes: list[Document | FileNotRetrievedError] = []
 

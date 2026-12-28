@@ -34,8 +34,8 @@ A. å
 """
         )
 
-    main(deck_name=root_deck, input_dir=test_input_path)
+    main(deck_name=root_deck, input_dir=test_input_path, full_sync_hours=0)
     assert "Pushing 1 cards to Anki" in caplog.text
 
     # Test idempotency
-    main(deck_name=root_deck, input_dir=test_input_path)
+    main(deck_name=root_deck, input_dir=test_input_path, full_sync_hours=0)
