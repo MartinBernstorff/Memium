@@ -1,4 +1,7 @@
 import logging
+import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -114,3 +117,55 @@ def test_sanitise_to_markdown(example: Ex):
     given = MarkdownDocumentSource._wikilinks_to_markdown(example.given)  # type: ignore
     then = example.then
     assert given == then
+
+
+def _edit_keeping_size_and_mtime(vault: Path) -> None:
+    note = vault / "folder" / "note.md"
+    before = note.stat()
+    time.sleep(0.02)  # Exceed the resolution of file timestamps
+    note.write_text("B")
+    os.utime(note, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+NOTE_CHANGES: dict[str, Callable[[Path], object]] = {
+    "edit": lambda vault: (vault / "folder" / "note.md").write_text("Longer"),
+    "edit keeping size and mtime": _edit_keeping_size_and_mtime,
+    "add": lambda vault: (vault / "new.md").write_text("A"),
+    "delete": lambda vault: (vault / "folder" / "note.md").unlink(),
+    "rename": lambda vault: (vault / "folder" / "note.md").rename(vault / "folder" / "new.md"),
+    "rename folder": lambda vault: (vault / "folder").rename(vault / "new"),
+    "trash": lambda vault: (vault / "folder" / "note.md").rename(vault / ".trash" / "note.md"),
+}
+
+IRRELEVANT_CHANGES: dict[str, Callable[[Path], object]] = {
+    "nothing": lambda _: None,
+    "read": lambda vault: (vault / "folder" / "note.md").read_text(),
+    "other file": lambda vault: (vault / "image.png").write_text("A"),
+    "trashed note": lambda vault: (vault / ".trash" / "old.md").write_text("Longer"),
+}
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Path:
+    for path in ["folder/note.md", ".trash/old.md"]:
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).write_text("A")
+    # A note which cannot be read should not break the fingerprint
+    (tmp_path / "broken link.md").symlink_to(tmp_path / "missing.md")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("change", "expect_changed"),
+    [
+        *(pytest.param(it, True, id=name) for name, it in NOTE_CHANGES.items()),
+        *(pytest.param(it, False, id=name) for name, it in IRRELEVANT_CHANGES.items()),
+    ],
+)
+def test_fingerprint(vault: Path, change: Callable[[Path], object], expect_changed: bool):
+    source = MarkdownDocumentSource(directory=vault)
+    before = source.fingerprint()
+
+    change(vault)
+
+    assert (source.fingerprint() != before) == expect_changed

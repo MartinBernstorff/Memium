@@ -1,13 +1,18 @@
+import itertools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
+import anyio
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import String, Text, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 log = logging.getLogger(__name__)
+
+# Below SQLite's limit on variables per query, which was 999 in older versions
+KEYS_PER_QUERY = 900
 
 
 class Base(DeclarativeBase):
@@ -50,22 +55,23 @@ class DiskCache[T: BaseModel, S: BaseModel]:
                 await conn.run_sync(Base.metadata.create_all)
             self._initialized = True
 
-    async def _get_cached(self, key: str) -> S | None:
-        """Retrieve a value from the cache."""
+    async def _get_cached(self, keys: Sequence[str]) -> dict[str, S]:
+        """Retrieve the readable entries among the keys.
+
+        Reads many keys per query, since a session and a query per key dominates the runtime when most are cached."""
         await self._ensure_tables()
 
+        cached: dict[str, S] = {}
         async with AsyncSession(self.engine) as session:
-            stmt = select(CacheEntry).where(CacheEntry.key == key)
-            entry = await session.scalar(stmt)
+            for batch in itertools.batched(keys, KEYS_PER_QUERY):
+                stmt = select(CacheEntry.key, CacheEntry.value).where(CacheEntry.key.in_(batch))
+                for key, value in (await session.execute(stmt)).tuples():
+                    try:
+                        cached[key] = self.result_type.model_validate_json(value)
+                    except ValidationError:
+                        log.warning(f"Could not read cache entry for '{key}', recomputing it")
 
-            if entry is None:
-                return None
-
-            try:
-                return self.result_type.model_validate_json(entry.value)
-            except ValidationError:
-                log.warning(f"Could not read cache entry for '{key}', recomputing it")
-                return None
+        return cached
 
     async def _set_cached(self, key: str, value: S) -> None:
         """Store a value in the cache."""
@@ -82,27 +88,44 @@ class DiskCache[T: BaseModel, S: BaseModel]:
 
             await session.commit()
 
-    async def __call__(self, input_value: T) -> S:
+    async def get_many(self, input_values: Sequence[T], max_concurrency: int) -> list[S]:
         """
-        Get the result for the input, using cache if available.
+        Get the results for the inputs, in the same order, using cache where available.
 
         Args:
-            input_value: The input Pydantic model
+            input_values: The input Pydantic models
+            max_concurrency: How many missing results to compute at a time
 
         Returns:
-            The computed or cached result
+            The computed or cached results
         """
-        key = self.cache_key_fn(input_value)
+        keys = [self.cache_key_fn(it) for it in input_values]
+        input_by_key = dict(zip(keys, input_values, strict=True))
 
-        # Check for cache hit
-        cached_result = await self._get_cached(key)
-        if cached_result is not None:
-            return cached_result
+        results = await self._get_cached(list(input_by_key))
+        missing = [key for key in input_by_key if key not in results]
+        log.info(f"Found {len(results)} results in the cache, computing {len(missing)}")
 
-        # Cache miss: compute, store, and return
-        result = await self.compute_fn(input_value)
-        await self._set_cached(key, result)
-        return result
+        semaphore = anyio.Semaphore(max_concurrency)
+
+        async def compute(key: str) -> None:
+            async with semaphore:
+                result = await self.compute_fn(input_by_key[key])
+                # Store each result immediately, so it is kept if another one fails.
+                # Shielded, since cancelling a query leaves a thread which keeps the process from exiting.
+                with anyio.CancelScope(shield=True):
+                    await self._set_cached(key, result)
+                results[key] = result
+
+        async with anyio.create_task_group() as tg:
+            for key in missing:
+                tg.start_soon(compute, key)
+
+        return [results[key] for key in keys]
+
+    async def __call__(self, input_value: T) -> S:
+        """Get the result for a single input, using cache if available."""
+        return (await self.get_many([input_value], max_concurrency=1))[0]
 
     async def close(self) -> None:
         """Close the database engine and release resources."""

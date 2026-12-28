@@ -50,6 +50,8 @@ If AnkiConnect has an `apiKey`, set it as `ANKICONNECT_API_KEY`.
 
 To run it on a server, `--sync-ankiweb` sends the changes on to AnkiWeb, and `--max-deletions 100` stops the sync if the notes are incomplete, because deleting a card also deletes its review history.
 
+A sync is skipped if no notes or options changed since the last successful one, so it is cheap to run often. Changes made to the cards in Anki are corrected at least once every 24 hours, which you can change with `--full-sync-hours`.
+
 ### In Docker container
 2. Install [Orbstack](https://orbstack.dev/) or Docker Desktop. 
 3. Setup a container

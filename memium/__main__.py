@@ -3,7 +3,7 @@ import os
 import sys
 import time
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -28,15 +28,38 @@ from memium.source.extractors.extractor_qa import QAPromptExtractor
 from memium.source.extractors.extractor_table import TableExtractor
 from memium.source.prompt import QAWithDoc
 from memium.source.prompt_source import DocumentPromptSource
+from memium.sync_state import SyncInputs, SyncStateFile
 
 log = logging.getLogger(__name__)
 
 app = typer.Typer()
 
+DEFAULT_FULL_SYNC_HOURS = 24.0
+
 
 def _log_with_prefix(prefix: str, prompts: Sequence[QAWithDoc]) -> Sequence[QAWithDoc]:
     log.info(f"{prefix}: {len(prompts)}")
     return prompts
+
+
+def _pkg_version() -> str | None:
+    try:
+        return version("memium")
+    except PackageNotFoundError:
+        return None
+
+
+def _anki_requester() -> AnkiRequester:
+    return AnkiRequester(
+        ankiconnect_url=ANKICONNECT_URL,
+        max_wait_seconds=300,
+        api_key=os.getenv("ANKICONNECT_API_KEY"),
+    )
+
+
+def _sync_with_ankiweb(anki_requester: AnkiRequester) -> None:
+    log.info("Syncing Anki with AnkiWeb")
+    anki_requester.invoke(AnkiConnectCommand.SYNC)
 
 
 def main(
@@ -46,14 +69,61 @@ def main(
     state_dir: Path | None = None,
     max_deletions: int | None = None,
     sync_ankiweb: bool = False,
+    full_sync_hours: float = DEFAULT_FULL_SYNC_HOURS,
 ):
+    """Sync the notes to Anki, unless nothing changed since the last successful sync."""
     state_dir = state_dir or input_dir / ".memium"
+    document_source = MarkdownDocumentSource(directory=input_dir, vault_name=vault_name)
+    state_file = SyncStateFile(state_dir / "last_sync.json")
 
+    # Captured before reading the notes, so that the next sync picks up edits made during this one
+    started_at = datetime.now(UTC)
+    # max_deletions and sync_ankiweb are left out, since they do not affect which cards a successful sync results in
+    pkg_version = _pkg_version()
+    inputs = (
+        SyncInputs(
+            memium_version=pkg_version,
+            deck_name=deck_name,
+            vault_name=vault_name,
+            input_dir=input_dir.absolute(),
+            notes_fingerprint=document_source.fingerprint(),
+        )
+        if pkg_version is not None
+        else None
+    )
+
+    if inputs is not None and state_file.is_up_to_date(
+        inputs, now=started_at, max_age=timedelta(hours=full_sync_hours)
+    ):
+        log.info("Skipped updating the deck, since nothing changed since the last sync")
+        if sync_ankiweb:
+            _sync_with_ankiweb(_anki_requester())
+        return
+
+    # If this sync fails halfway, Anki no longer matches the last successful one
+    state_file.clear()
+    _sync_notes(
+        deck_name=deck_name,
+        document_source=document_source,
+        state_dir=state_dir,
+        max_deletions=max_deletions,
+        sync_ankiweb=sync_ankiweb,
+    )
+    if inputs is not None:
+        state_file.write(inputs, synced_at=started_at)
+
+
+def _sync_notes(
+    deck_name: str,
+    document_source: MarkdownDocumentSource,
+    state_dir: Path,
+    max_deletions: int | None,
+    sync_ankiweb: bool,
+) -> None:
     # Get the inputs
     qa_extractor = QAPromptExtractor(question_prefix="Q.", answer_prefix="A.")
     source_prompts = DocumentPromptSource(
-        document_ingester=MarkdownDocumentSource(directory=input_dir, vault_name=vault_name),
-        prompt_extractors=[qa_extractor, TableExtractor()],
+        document_ingester=document_source, prompt_extractors=[qa_extractor, TableExtractor()]
     ).get_prompts()
 
     # Apply transformations
@@ -90,11 +160,7 @@ def main(
     )
 
     # Determine diff
-    anki_requester = AnkiRequester(
-        ankiconnect_url=ANKICONNECT_URL,
-        max_wait_seconds=300,
-        api_key=os.getenv("ANKICONNECT_API_KEY"),
-    )
+    anki_requester = _anki_requester()
     root_deck = resolve_deck_path_in_anki(deck_name, anki_requester)
     log.info(f"Syncing to deck '{root_deck}'")
     note_store = AnkiNoteStore(anki_requester=anki_requester, root_deck=root_deck)
@@ -109,8 +175,7 @@ def main(
     syncer.sync()
 
     if sync_ankiweb:
-        log.info("Syncing Anki with AnkiWeb")
-        anki_requester.invoke(AnkiConnectCommand.SYNC)
+        _sync_with_ankiweb(anki_requester)
 
 
 @app.command()
@@ -144,7 +209,7 @@ def cli(
     state_dir: Annotated[
         Path | None,
         typer.Option(
-            help="Where to keep logs and the cache of categories. Defaults to .memium in the input directory.",
+            help="Where to keep logs, the cache of categories and the state of the last sync. Defaults to .memium in the input directory.",
             file_okay=False,
         ),
     ] = None,
@@ -161,6 +226,13 @@ def cli(
     sync_ankiweb: Annotated[
         bool, typer.Option(help="Make Anki sync with AnkiWeb after updating the deck.")
     ] = False,
+    full_sync_hours: Annotated[
+        float,
+        typer.Option(
+            help="A sync is skipped if no notes or options changed since the last one. Sync anyway if that is this many hours ago, to correct changes made in Anki. 0 to never skip.",
+            min=0,
+        ),
+    ] = DEFAULT_FULL_SYNC_HOURS,
     skip_sync: Annotated[
         bool, typer.Option(help="Skip all syncing, useful for smoketesting of the interface")
     ] = False,
@@ -186,10 +258,10 @@ def cli(
         log.info("Skipping sync")
         return
 
-    try:
-        pkg_version = version("memium")
+    pkg_version = _pkg_version()
+    if pkg_version is not None:
         log.info(f"Running memium version {pkg_version}")
-    except PackageNotFoundError:
+    else:
         log.info("Running memium from local source")
     if log_file:
         log.info(f"Logging to {log_path}")
@@ -205,6 +277,7 @@ def cli(
         state_dir=state_dir,
         max_deletions=max_deletions,
         sync_ankiweb=sync_ankiweb,
+        full_sync_hours=full_sync_hours,
     )
     main_fn()
 
