@@ -8,7 +8,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     uv sync --frozen --no-install-project --no-dev
 ADD . /app
+# Not --locked, because a release raises the version in pyproject.toml but not in uv.lock.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev
+    uv sync --frozen --no-dev
 
 CMD ["uv", "run", "--no-dev", "memium"]
