@@ -15,6 +15,8 @@ class FakeAnki:
     url: str = ""
     requests: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     failing_action: str | None = None
+    # Returned in order, one per request, before the server starts to answer normally
+    errors: list[str] = field(default_factory=list[str])
 
     @property
     def actions(self) -> list[str]:
@@ -22,6 +24,8 @@ class FakeAnki:
 
     def respond(self, request: dict[str, Any]) -> dict[str, Any]:
         self.requests.append(request)
+        if self.errors:
+            return {"result": None, "error": self.errors.pop(0)}
         if request["action"] == self.failing_action:
             return {"result": None, "error": "Failed"}
         return {"result": 1 if request["action"] == "addNote" else [], "error": None}

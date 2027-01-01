@@ -3,7 +3,7 @@ import logging
 import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
-from time import sleep
+from time import monotonic, sleep
 from typing import Any
 
 from memium.environment import in_docker
@@ -36,6 +36,16 @@ class AnkiConnectCommand(Enum):
 
 ANKICONNECT_URL = "http://host.docker.internal:8765" if in_docker() else "http://127.0.0.1:8765"
 
+# AnkiConnect rejects requests with these while another client syncs or changes the collection.
+# It checks before running the action, so sending the request again cannot apply it twice.
+BUSY_ERRORS = frozenset(
+    {
+        "Collection lifecycle operation is active.",
+        "A collection operation is active.",
+        "Anki has an active collection operation.",
+    }
+)
+
 
 def anki_connect_is_live(ankiconnect_url: str = ANKICONNECT_URL) -> bool:
     try:
@@ -58,6 +68,8 @@ class AnkiRequester:
     max_wait_seconds: int
     # Only needed if AnkiConnect is configured with an apiKey.
     api_key: str | None = field(default=None, repr=False)
+    max_busy_seconds: float = 120
+    busy_poll_seconds: float = 3
 
     def __post_init__(self) -> None:
         seconds_waited = 0
@@ -75,7 +87,7 @@ class AnkiRequester:
         return request if self.api_key is None else {**request, "key": self.api_key}
 
     def invoke(self, action: AnkiConnectCommand, **params: Any) -> Any:
-        """Helper for invoking actions with anki-connect
+        """Helper for invoking actions with anki-connect. Waits if Anki is busy.
         Args:
             action (string): the action to invoke
         Raises:
@@ -84,11 +96,18 @@ class AnkiRequester:
             Any: the response from anki connect
         """
         requestJson = json.dumps(self._request(action.value, **params)).encode("utf-8")
-        response = json.load(
-            urllib.request.urlopen(urllib.request.Request(self.ankiconnect_url, requestJson))
-        )
-        if len(response) != 2:
-            raise Exception("response has an unexpected number of fields")
-        if response["error"] is not None:
-            raise Exception(response["error"])
-        return response["result"]
+        deadline = monotonic() + self.max_busy_seconds
+        while True:
+            response = json.load(
+                urllib.request.urlopen(urllib.request.Request(self.ankiconnect_url, requestJson))
+            )
+            if len(response) != 2:
+                raise Exception("response has an unexpected number of fields")
+            error = response["error"]
+            if error is None:
+                return response["result"]
+            if error not in BUSY_ERRORS or monotonic() >= deadline:
+                raise Exception(error)
+
+            log.info(f"Anki is busy, retrying {action.value} in {self.busy_poll_seconds} seconds")
+            sleep(self.busy_poll_seconds)
