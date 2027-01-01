@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import urllib.request
 from dataclasses import dataclass, field
 from enum import Enum
@@ -34,7 +35,14 @@ class AnkiConnectCommand(Enum):
     SYNC = "sync"
 
 
-ANKICONNECT_URL = "http://host.docker.internal:8765" if in_docker() else "http://127.0.0.1:8765"
+def default_ankiconnect_url() -> str:
+    """Use the address in ANKICONNECT_URL, or else Anki on this machine."""
+    if url := os.getenv("ANKICONNECT_URL"):
+        return url
+    return "http://host.docker.internal:8765" if in_docker() else "http://127.0.0.1:8765"
+
+
+ANKICONNECT_URL = default_ankiconnect_url()
 
 # AnkiConnect rejects requests with these while another client syncs or changes the collection.
 # It checks before running the action, so sending the request again cannot apply it twice.

@@ -72,6 +72,8 @@ docker run -i \
 
 This will start a docker container which updates your deck from `$INPUT_DIR`. In case of updated files, it will sync the difference (create new prompts and delete deleted prompts) to Anki. 
 
+If Anki runs somewhere else, set `ANKICONNECT_URL` to AnkiConnect's address, for example `-e ANKICONNECT_URL=http://anki:8765`. By default, memium looks for Anki on the host.
+
 If you want to continuously sync the directory, set the `--watch-seconds [UPDATE_SECONDS]` argument as well.
 
 Keeping the package update can be a bit of a chore, which can be automated with [WatchTower](https://github.com/containrrr/watchtower).
